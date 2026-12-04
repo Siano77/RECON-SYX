@@ -1,1 +1,1 @@
-web: python bot.py
+web: python railway_start.py
