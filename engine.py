@@ -1,48 +1,64 @@
 # language: Python, file: engine.py, target: Python 3.10+
-import asyncio
-import os
-import sys
 import importlib
+import os
+import re
+import sys
+import tempfile
 
 sys.path.append(os.path.abspath(os.path.dirname(__file__)))
+
 
 def _import(name):
     return importlib.import_module(f"osint_modules.{name}")
 
+
 async def run_domain_recon(domain: str) -> str:
-    m = _import("peak_osint")
-    engine = m.ReconEngine(domain)
-    return await engine.run()
+    """Use the passive, public-metadata domain audit in the Telegram bot."""
+    m = _import("domain_audit")
+    return await m.run_domain_audit(domain)
+
+
+async def run_deep_domain_audit(domain: str) -> str:
+    return await run_domain_recon(domain)
+
 
 async def run_port_scanner(target: str) -> str:
     m = _import("async_port_scanner")
     scanner = m.AsyncPortScanner(target)
     return await scanner.run()
 
+
 async def run_waf_fingerprinter(domain: str) -> str:
     m = _import("waf_fingerprinter")
     detector = m.WAFDetector(domain)
-    await detector.run()
-    return f"{domain}_waf_recon.json"
+    return await detector.run()
+
 
 async def run_telegram_tracker(handle: str) -> str:
+    handle = handle.strip().lstrip("@")
+    if not re.fullmatch(r"[A-Za-z0-9_]{5,32}", handle):
+        raise ValueError("Use a valid public Telegram username (5–32 letters, digits, or underscores).")
     m = _import("telegram_tracker")
     tracker = m.TelegramTracker(handle)
     await tracker.run()
     return f"{handle.lstrip('@')}_telegram_recon.json"
 
+
 async def run_phone_tracker(number: str) -> str:
     m = _import("phone_tracker")
     tracker = m.PhoneTracker(number)
-    await tracker.run()
-    safe = number.replace('+', '').replace(' ', '')
-    return f"{safe}_phone_recon.json"
+    return await tracker.run()
+
 
 async def run_username_enumerator(username: str) -> str:
+    username = username.strip().lstrip("@")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]{1,30}", username):
+        raise ValueError("Use a username of 1–30 letters, digits, dots, underscores, or hyphens.")
     m = _import("username_enumerator")
     enumerator = m.UsernameEnumerator(username)
     await enumerator.run()
     return f"{username}_username_recon.json"
+
 
 async def run_email_tracker(email: str) -> str:
     m = _import("email_tracker")
@@ -51,21 +67,36 @@ async def run_email_tracker(email: str) -> str:
     safe = email.replace('@', '_at_').replace('.', '_')
     return f"{safe}_email_recon.json"
 
-async def run_github_hunter(token: str, repo: str) -> str:
-    os.environ["GITHUB_TOKEN"] = token
+
+async def run_github_hunter(repo: str) -> str:
+    """Audit one explicitly named repository with a Railway-stored token."""
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo.strip()):
+        raise ValueError("Use owner/repository format, for example octocat/Hello-World.")
+    if not os.environ.get("GITHUB_TOKEN"):
+        raise RuntimeError("The operator must set GITHUB_TOKEN in Railway Variables first.")
+
     m = _import("github_secret_hunter")
-    # run via CLI-style invocation for clean arg parsing
-    old_argv = sys.argv
-    sys.argv = ["github_secret_hunter.py", "--repo", repo, "--output", "github_report.json", "--fail-on", "none"]
+    fd, output_path = tempfile.mkstemp(prefix="recon_syx_github_", suffix=".json")
+    os.close(fd)
+    os.unlink(output_path)
     try:
-        await m.main()
-    finally:
-        sys.argv = old_argv
-    return "github_report.json"
+        await m.main([
+            "--repo", repo.strip(),
+            "--output", output_path,
+            "--fail-on", "none",
+            "--no-require-admin",
+            "--quiet",
+        ])
+    except SystemExit as exc:
+        try:
+            os.remove(output_path)
+        except OSError:
+            pass
+        raise RuntimeError(str(exc) if exc.code else "GitHub audit stopped before producing a report.") from exc
+    return output_path if os.path.exists(output_path) else None
+
 
 async def run_paste_scraper(target: str) -> str:
     m = _import("paste_scraper")
     scraper = m.PasteScraper(target)
-    await scraper.run()
-    safe = target.replace('.', '_').replace('@', '_at_')
-    return f"{safe}_paste_recon.json"
+    return await scraper.run()

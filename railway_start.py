@@ -6,13 +6,8 @@ application using python-telegram-bot's supported async lifecycle.
 import asyncio
 
 from aiohttp import web
-from telegram.ext import (
-    Application,
-    CallbackQueryHandler,
-    CommandHandler,
-    MessageHandler,
-    filters,
-)
+from telegram.ext import Application
+from telegram.error import TelegramError
 
 import bot as handlers
 import config
@@ -40,18 +35,18 @@ async def run():
     await database.init_db()
 
     application = Application.builder().token(config.BOT_TOKEN).build()
-    application.add_handler(CommandHandler("start", handlers.start))
-    application.add_handler(CommandHandler("setimage", handlers.set_image_cmd))
-    application.add_handler(CallbackQueryHandler(handlers.button_handler))
-    application.add_handler(
-        MessageHandler(filters.TEXT & ~filters.COMMAND, handlers.handle_input)
-    )
+    handlers.register_handlers(application)
 
     initialized = False
     health_runner = None
     try:
         await application.initialize()
         initialized = True
+        try:
+            await application.bot.set_my_commands(handlers.BOT_COMMANDS)
+        except TelegramError:
+            # Bot command hints are optional; a temporary API failure must not stop the bot.
+            pass
         await application.start()
         await application.updater.start_polling()
         health_runner = await start_health_server()
