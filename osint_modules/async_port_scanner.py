@@ -1,10 +1,12 @@
 # language: Python, file: async_port_scanner.py, target: Python 3.10+
 # *dependencies: asyncio, socket, json*
 import asyncio
+import ipaddress
 import socket
 import json
 import sys
 import time
+import tempfile
 from typing import List, Dict, Any
 
 TOP_100_PORTS = [
@@ -24,7 +26,7 @@ SERVICE_MAP = {
 }
 
 class AsyncPortScanner:
-    def __init__(self, target: str, ports: List[int] = None, timeout: float = 2.0, concurrency: int = 200):
+    def __init__(self, target: str, ports: List[int] = None, timeout: float = 1.5, concurrency: int = 40):
         self.target = target
         self.ports = ports or TOP_100_PORTS
         self.timeout = timeout
@@ -35,10 +37,20 @@ class AsyncPortScanner:
     async def resolve_target(self) -> bool:
         loop = asyncio.get_running_loop()
         try:
-            infos = await loop.getaddrinfo(self.target, None, family=socket.AF_INET)
-            self.resolved_ip = infos[0][4][0]
+            raw_target = self.target.strip().rstrip(".")
+            try:
+                literal = ipaddress.ip_address(raw_target)
+                addresses = [str(literal)]
+            except ValueError:
+                from .domain_audit import normalize_domain
+                hostname = normalize_domain(raw_target)
+                infos = await loop.getaddrinfo(hostname, None, family=socket.AF_UNSPEC)
+                addresses = sorted({info[4][0] for info in infos})
+            if not addresses or any(not ipaddress.ip_address(address).is_global for address in addresses):
+                return False
+            self.resolved_ip = addresses[0]
             return True
-        except socket.gaierror:
+        except (socket.gaierror, ValueError, OSError):
             return False
 
     async def grab_banner(self, reader: asyncio.StreamReader) -> str:
@@ -75,7 +87,10 @@ class AsyncPortScanner:
         await asyncio.gather(*tasks)
         self.results.sort(key=lambda x: x['port'])
         report = {"target": self.target, "resolved_ip": self.resolved_ip, "open_ports": self.results}
-        outfile = f"{self.target.replace('/', '_')}_port_scan.json"
-        with open(outfile, "w") as f:
+        handle = tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", suffix="_port_scan.json", prefix="recon_syx_", delete=False
+        )
+        outfile = handle.name
+        with handle as f:
             json.dump(report, f, indent=4)
         return outfile

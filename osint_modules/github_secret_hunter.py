@@ -395,7 +395,7 @@ async def scan_repo(client, repo, args):
     return findings
 
 
-async def main():
+async def main(argv=None):
     parser = argparse.ArgumentParser(description="Authorized GitHub repo secret hunter with redacted output.")
     scope = parser.add_mutually_exclusive_group(required=True)
     scope.add_argument("--owner", help="GitHub user or org to enumerate repos from")
@@ -416,7 +416,7 @@ async def main():
                         help="Exit non-zero if findings at or above this severity. Default: high.")
     parser.add_argument("--quiet", action="store_true", help="Reduce console output.")
 
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
 
     if not args.token:
         raise SystemExit("[-] Missing token. Set GITHUB_TOKEN or pass --token.")
