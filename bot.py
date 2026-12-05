@@ -27,10 +27,14 @@ MENU_PAGES = [
         ["🌐 Domain Audit", "📱 Number Info"],
         ["🔎 Public Username", "💬 Public Telegram Page"],
         ["🔐 GitHub Repo Audit", "📄 Paste URL Audit"],
+        ["🛡 Passive WAF Check", "🔌 Authorized Port Scan"],
         ["❔ Help", "➡️ Next Page"],
     ],
     [
-        ["🛡 Passive WAF Check", "🔌 Authorized Port Scan"],
+        ["✉️ Email Audit", "📊 Passive Peak"],
+        ["🪪 WHOIS / RDAP", "📜 Certificate Transparency"],
+        ["🌐 IP Network Info", "🔗 HTTPS URL Info"],
+        ["📍 Share One-Time Location"],
         ["⬅️ Previous Page", "✖️ Cancel"],
     ],
 ]
@@ -44,6 +48,13 @@ MENU_ACTIONS = {
     "📄 Paste URL Audit": "paste",
     "🛡 Passive WAF Check": "waf",
     "🔌 Authorized Port Scan": "port",
+    "✉️ Email Audit": "email",
+    "📊 Passive Peak": "peak",
+    "🪪 WHOIS / RDAP": "whois",
+    "📜 Certificate Transparency": "ct",
+    "🌐 IP Network Info": "ipinfo",
+    "🔗 HTTPS URL Info": "urlinfo",
+    "📍 Share One-Time Location": "shareloc",
 }
 
 PROMPTS = {
@@ -55,6 +66,13 @@ PROMPTS = {
     "paste": "Send the HTTPS URL of one paste you own or are authorized to audit. Only supported paste hosts are accepted; results contain redacted indicators, not paste contents.",
     "waf": "Send a public domain you own or are authorized to assess. This checks normal response headers only; it does not send attack payloads.",
     "port": "Send a domain or IP you are explicitly authorized to scan. This actively checks a small common-port list and is available only to configured bot admins.",
+    "email": "Send an email address you own or are authorized to assess. This checks public mail DNS and a public Gravatar profile match (display name, profile link, and photos only); it does not query breach data or account services.",
+    "peak": "Send a public domain you own or are authorized to assess for a passive aggregate summary only. This does not target or profile private individuals.",
+    "whois": "Send a domain name for public RDAP registration metadata. Registrant contact details are omitted.",
+    "ct": "Send a public domain for certificate-transparency log metadata.",
+    "ipinfo": "Send a public IP address for coarse network metadata (such as ASN and country/region). It is sent to FreeIPAPI; private or local addresses are not supported. This does not locate a person or device.",
+    "urlinfo": "Send one public HTTPS URL for page metadata only. The bot does not submit forms, follow login flows, or retrieve private content.",
+    "shareloc": "To share your own one-time location, use Telegram’s attachment/location control and choose a one-time (not live) location. Coordinates are used only to create an OpenStreetMap pin link and are not stored or forwarded. Live location is not accepted.",
 }
 
 COMMANDS = {
@@ -66,6 +84,13 @@ COMMANDS = {
     "paste": "paste",
     "waf": "waf",
     "port": "port",
+    "email": "email",
+    "peak": "peak",
+    "whois": "whois",
+    "ct": "ct",
+    "ipinfo": "ipinfo",
+    "urlinfo": "urlinfo",
+    "shareloc": "shareloc",
 }
 
 BOT_COMMANDS = [
@@ -80,6 +105,13 @@ BOT_COMMANDS = [
     BotCommand("paste", "Audit one authorized paste URL"),
     BotCommand("waf", "Check standard WAF response headers"),
     BotCommand("port", "Scan common ports on your authorized host"),
+    BotCommand("email", "Email DNS and public Gravatar metadata"),
+    BotCommand("peak", "Passive aggregate public-source summary"),
+    BotCommand("whois", "Look up public RDAP registration metadata"),
+    BotCommand("ct", "Check certificate-transparency metadata"),
+    BotCommand("ipinfo", "View coarse public IP network metadata"),
+    BotCommand("urlinfo", "Inspect public HTTPS page metadata"),
+    BotCommand("shareloc", "Share a volunteered one-time location"),
     BotCommand("cancel", "Cancel the current prompt"),
 ]
 
@@ -173,9 +205,16 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/paste https://pastebin.com/ID — redacted audit of one authorized paste URL\n"
         "/waf example.com — passive response-header fingerprint\n"
         "/port example.com — admin-only common-port scan of an authorized host\n"
+        "/email you@example.com — email-domain DNS checks plus limited public Gravatar profile metadata\n"
+        "/peak example.com — passive aggregate public-source summary\n"
+        "/whois example.com — public RDAP registration metadata\n"
+        "/ct example.com — public certificate-transparency metadata\n"
+        "/ipinfo 8.8.8.8 — coarse public IP network metadata\n"
+        "/urlinfo https://example.com/ — public HTTPS page metadata\n"
+        "/shareloc — share your own one-time Telegram location in a private chat for an OSM pin link\n"
         "/cancel — cancel the current prompt\n\n"
         "GitHub setup: store a dedicated fine-grained, read-only token in Railway as GITHUB_TOKEN and restrict it to repositories you own or are authorized to audit. Never paste a token into Telegram. The report redacts matched values; rotate any real credential found.\n\n"
-        "Number Info does not reveal subscriber identity or live location. Paste Audit accepts a single supported paste URL, not broad leak searches. The bot does not provide phone-number discovery, account takeover, spam/bombing, or private-person tracking."
+        "Number Info does not reveal subscriber identity or live location. Email Audit checks public mail DNS and a Gravatar profile by email hash; it returns only a public display name, profile URL, and photo links, while omitting Gravatar location and linked email addresses. It does not query breach data. Paste Audit accepts a single supported paste URL, not broad leak searches. Shareloc accepts only your own user-volunteered one-time location in a private chat; live location is rejected and the coordinates are not stored or forwarded. The bot does not provide phone-number discovery, covert live location/device tracking, IMEI lookup, account takeover, or spam/bombing."
     )
     await update.effective_message.reply_text(text)
 
@@ -193,6 +232,13 @@ async def module_command(update: Update, context: ContextTypes.DEFAULT_TYPE, sta
         return
     if state == "port" and update.effective_user.id not in config.ADMIN_IDS:
         await update.effective_message.reply_text("Port scans are restricted to configured bot admins.")
+        return
+    if state == "shareloc":
+        if update.effective_chat.type != "private":
+            await update.effective_message.reply_text("For privacy, use /shareloc in a private chat with this bot.")
+            return
+        context.user_data["awaiting"] = state
+        await update.effective_message.reply_text(PROMPTS[state])
         return
     args = getattr(context, "args", []) or []
     if args:
@@ -227,11 +273,17 @@ async def handle_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if state == "port" and update.effective_user.id not in config.ADMIN_IDS:
             await message.reply_text("Port scans are restricted to configured bot admins.")
             return
+        if state == "shareloc" and update.effective_chat.type != "private":
+            await message.reply_text("For privacy, use /shareloc in a private chat with this bot.")
+            return
         context.user_data["awaiting"] = state
         await message.reply_text(PROMPTS[state])
         return
 
     state = context.user_data.get("awaiting")
+    if state == "shareloc":
+        await message.reply_text(PROMPTS["shareloc"])
+        return
     if not state:
         await message.reply_text("Choose a tool from the menu or use /help to see commands.")
         return
@@ -278,6 +330,18 @@ async def execute_scan(update: Update, context: ContextTypes.DEFAULT_TYPE, state
             file_path = await engine.run_waf_fingerprinter(text)
         elif state == "port":
             file_path = await engine.run_port_scanner(text)
+        elif state == "email":
+            file_path = await engine.run_email_audit(text)
+        elif state == "peak":
+            file_path = await engine.run_peak_passive(text)
+        elif state == "whois":
+            file_path = await engine.run_rdap_lookup(text)
+        elif state == "ct":
+            file_path = await engine.run_ct_lookup(text)
+        elif state == "ipinfo":
+            file_path = await engine.run_ip_info(text)
+        elif state == "urlinfo":
+            file_path = await engine.run_url_info(text)
 
         if file_path and os.path.isfile(file_path):
             await status_msg.edit_text("Done. Sending the report…")
@@ -303,6 +367,30 @@ async def execute_scan(update: Update, context: ContextTypes.DEFAULT_TYPE, state
                 logger.warning("Could not remove temporary report file")
         context.user_data.pop("awaiting", None)
         context.user_data.pop("scan_active", None)
+
+
+async def handle_location(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Accept only a user's volunteered one-time location while prompted for shareloc."""
+    if not await enforce_join(update, context):
+        return
+    message = update.effective_message
+    location = message.location if message else None
+    if location is None or context.user_data.get("awaiting") != "shareloc":
+        return
+    if update.effective_chat.type != "private":
+        await message.reply_text("For privacy, one-time location sharing is available only in a private chat with this bot.")
+        context.user_data.pop("awaiting", None)
+        return
+    if getattr(location, "live_period", None) is not None:
+        await message.reply_text(
+            "Live location is not accepted. Please share a one-time location using Telegram’s location attachment."
+        )
+        return
+    context.user_data.pop("awaiting", None)
+    await message.reply_text(
+        f"One-time location received. Open the pin in OpenStreetMap: https://www.openstreetmap.org/?mlat={location.latitude:.6f}&mlon={location.longitude:.6f}#map=16/{location.latitude:.6f}/{location.longitude:.6f}\n\n"
+        "The coordinates were used only to create this link and were not stored or forwarded."
+    )
 
 
 async def set_image_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -337,6 +425,7 @@ def register_handlers(application: Application):
     application.add_handler(CommandHandler("setimage", set_image_cmd))
     for command, state in COMMANDS.items():
         application.add_handler(CommandHandler(command, module_command_router(state)))
+    application.add_handler(MessageHandler(filters.LOCATION, handle_location))
     application.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, handle_input))
 
 

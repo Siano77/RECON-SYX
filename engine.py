@@ -60,12 +60,35 @@ async def run_username_enumerator(username: str) -> str:
     return f"{username}_username_recon.json"
 
 
-async def run_email_tracker(email: str) -> str:
-    m = _import("email_tracker")
-    tracker = m.EmailTracker(email)
-    await tracker.run()
-    safe = email.replace('@', '_at_').replace('.', '_')
-    return f"{safe}_email_recon.json"
+async def run_email_audit(email: str) -> str:
+    """Run the safe email metadata audit; never invoke the legacy tracker."""
+    m = _import("email_audit")
+    return await m.run_email_audit(email)
+
+
+async def run_peak_passive(query: str) -> str:
+    m = _import("peak_passive")
+    return await m.run_peak_passive(query)
+
+
+async def run_rdap_lookup(target: str) -> str:
+    m = _import("rdap_lookup")
+    return await m.run_rdap_lookup(target)
+
+
+async def run_ct_lookup(domain: str) -> str:
+    m = _import("ct_lookup")
+    return await m.run_ct_lookup(domain)
+
+
+async def run_ip_info(address: str) -> str:
+    m = _import("ip_info")
+    return await m.run_ip_info(address)
+
+
+async def run_url_info(url: str) -> str:
+    m = _import("url_info")
+    return await m.run_url_info(url)
 
 
 async def run_github_hunter(repo: str) -> str:
