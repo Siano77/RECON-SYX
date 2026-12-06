@@ -34,7 +34,7 @@ MENU_PAGES = [
         ["✉️ Email Audit", "📊 Passive Peak"],
         ["🪪 WHOIS / RDAP", "📜 Certificate Transparency"],
         ["🌐 IP Network Info", "🔗 HTTPS URL Info"],
-        ["📍 Share One-Time Location"],
+        ["🗺 Location Visualizer", "📍 Share One-Time Location"],
         ["⬅️ Previous Page", "✖️ Cancel"],
     ],
 ]
@@ -54,6 +54,7 @@ MENU_ACTIONS = {
     "📜 Certificate Transparency": "ct",
     "🌐 IP Network Info": "ipinfo",
     "🔗 HTTPS URL Info": "urlinfo",
+    "🗺 Location Visualizer": "location",
     "📍 Share One-Time Location": "shareloc",
 }
 
@@ -72,6 +73,7 @@ PROMPTS = {
     "ct": "Send a public domain for certificate-transparency log metadata.",
     "ipinfo": "Send a public IP address for coarse network metadata (such as ASN and country/region). It is sent to FreeIPAPI; private or local addresses are not supported. This does not locate a person or device.",
     "urlinfo": "Send one public HTTPS URL for page metadata only. The bot does not submit forms, follow login flows, or retrieve private content.",
+    "location": "Send a public IP for an approximate network map, an international phone number for static region metadata, or a 14/15-digit IMEI for local structure decoding. Public IPs are sent to FreeIPAPI over HTTPS. OpenStreetMap receives map-tile requests for the approximate map area; phone numbers and IMEIs themselves are not sent to those services. This does not track or locate a handset.",
     "shareloc": "To share your own one-time location, use Telegram’s attachment/location control and choose a one-time (not live) location. Coordinates are used only to create an OpenStreetMap pin link and are not stored or forwarded. Live location is not accepted.",
 }
 
@@ -90,6 +92,7 @@ COMMANDS = {
     "ct": "ct",
     "ipinfo": "ipinfo",
     "urlinfo": "urlinfo",
+    "location": "location",
     "shareloc": "shareloc",
 }
 
@@ -110,6 +113,7 @@ BOT_COMMANDS = [
     BotCommand("whois", "Look up public RDAP registration metadata"),
     BotCommand("ct", "Check certificate-transparency metadata"),
     BotCommand("ipinfo", "View coarse public IP network metadata"),
+    BotCommand("location", "Map approximate IP or phone region; decode IMEI only"),
     BotCommand("urlinfo", "Inspect public HTTPS page metadata"),
     BotCommand("shareloc", "Share a volunteered one-time location"),
     BotCommand("cancel", "Cancel the current prompt"),
@@ -210,11 +214,12 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/whois example.com — public RDAP registration metadata\n"
         "/ct example.com — public certificate-transparency metadata\n"
         "/ipinfo 8.8.8.8 — coarse public IP network metadata\n"
+        "/location 8.8.8.8 — approximate IP map, phone-region map, or IMEI structure report\n"
         "/urlinfo https://example.com/ — public HTTPS page metadata\n"
         "/shareloc — share your own one-time Telegram location in a private chat for an OSM pin link\n"
         "/cancel — cancel the current prompt\n\n"
         "GitHub setup: store a dedicated fine-grained, read-only token in Railway as GITHUB_TOKEN and restrict it to repositories you own or are authorized to audit. Never paste a token into Telegram. The report redacts matched values; rotate any real credential found.\n\n"
-        "Number Info does not reveal subscriber identity or live location. Email Audit checks public mail DNS and a Gravatar profile by email hash; it returns only a public display name, profile URL, and photo links, while omitting Gravatar location and linked email addresses. It does not query breach data. Paste Audit accepts a single supported paste URL, not broad leak searches. Shareloc accepts only your own user-volunteered one-time location in a private chat; live location is rejected and the coordinates are not stored or forwarded. The bot does not provide phone-number discovery, covert live location/device tracking, IMEI lookup, account takeover, or spam/bombing."
+        "Number Info does not reveal subscriber identity or live location. Location Visualizer returns only approximate public-IP network geography, static phone numbering-region metadata with an illustrative country-center map for supported countries, or a local IMEI structure/check-digit report; it does not access carrier location systems, query an IMEI/device database, or track a handset. IPs are sent to FreeIPAPI for coarse location data. Email Audit checks public mail DNS and a Gravatar profile by email hash; it returns only a public display name, profile URL, and photo links, while omitting Gravatar location and linked email addresses. It does not query breach data. Paste Audit accepts a single supported paste URL, not broad leak searches. Shareloc accepts only your own user-volunteered one-time location in a private chat; live location is rejected and the coordinates are not stored or forwarded. The bot does not provide phone-number discovery, covert live location/device tracking, account takeover, or spam/bombing."
     )
     await update.effective_message.reply_text(text)
 
@@ -313,6 +318,7 @@ async def execute_scan(update: Update, context: ContextTypes.DEFAULT_TYPE, state
 
     status_msg = await update.effective_message.reply_text("Working on it…")
     file_path = None
+    map_path = None
     try:
         if state == "domain":
             file_path = await engine.run_deep_domain_audit(text)
@@ -342,9 +348,17 @@ async def execute_scan(update: Update, context: ContextTypes.DEFAULT_TYPE, state
             file_path = await engine.run_ip_info(text)
         elif state == "urlinfo":
             file_path = await engine.run_url_info(text)
+        elif state == "location":
+            file_path, map_path = await engine.run_location_visualizer(text)
 
         if file_path and os.path.isfile(file_path):
             await status_msg.edit_text("Done. Sending the report…")
+            if map_path and os.path.isfile(map_path):
+                with open(map_path, "rb") as map_image:
+                    await update.effective_message.reply_photo(
+                        photo=map_image,
+                        caption="Approximate map only; not a person's or device's location. © OpenStreetMap contributors.",
+                    )
             with open(file_path, "rb") as report:
                 await update.effective_message.reply_document(
                     document=report,
@@ -365,6 +379,11 @@ async def execute_scan(update: Update, context: ContextTypes.DEFAULT_TYPE, state
                 os.remove(file_path)
             except OSError:
                 logger.warning("Could not remove temporary report file")
+        if map_path and os.path.isfile(map_path):
+            try:
+                os.remove(map_path)
+            except OSError:
+                logger.warning("Could not remove temporary map file")
         context.user_data.pop("awaiting", None)
         context.user_data.pop("scan_active", None)
 

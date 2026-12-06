@@ -86,6 +86,13 @@ async def run_ip_info(address: str) -> str:
     return await m.run_ip_info(address)
 
 
+async def run_location_visualizer(query: str) -> tuple[str, str | None]:
+    """Return a location report and optional map image path."""
+    m = _import("location_visualizer")
+    visualizer = m.LocationVisualizer(query)
+    return await visualizer.run()
+
+
 async def run_url_info(url: str) -> str:
     m = _import("url_info")
     return await m.run_url_info(url)
