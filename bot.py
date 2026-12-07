@@ -456,7 +456,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not await enforce_join(update, context):
         return
     text = (
-        "Available commands\n"
+        "AVAILABLE COMMANDS\n"
         "/domain example.com — passive DNS, TLS certificate and HTTP security-header audit\n"
         "/phone +14155552671 — static numbering metadata only\n"
         "/username your_handle — public URL-presence checks\n"
@@ -474,8 +474,18 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "/shareloc — share your own one-time Telegram location in a private chat for an OSM pin link\n"
         "/support — contact the configured bot owner or support channel\n"
         "/cancel — cancel the current prompt\n\n"
-        "GitHub setup: store a dedicated fine-grained, read-only token in Railway as GITHUB_TOKEN and restrict it to repositories you own or are authorized to audit. Never paste a token into Telegram. The report redacts matched values; rotate any real credential found.\n\n"
-        "Number Info does not reveal subscriber identity or live location. Location Visualizer returns only approximate public-IP network geography, static phone numbering-region metadata with an illustrative country-center map for supported countries, or a local IMEI structure/check-digit report; it does not access carrier location systems, query an IMEI/device database, or track a handset. IPs are sent to FreeIPAPI for coarse location data. Email Audit checks public mail DNS and a Gravatar profile by email hash; it returns only a public display name, profile URL, and photo links, while omitting Gravatar location and linked email addresses. It does not query breach data. Paste Audit accepts a single supported paste URL, not broad leak searches. Shareloc accepts only your own user-volunteered one-time location in a private chat; live location is rejected and the coordinates are not stored or forwarded. The bot does not provide phone-number discovery, covert live location/device tracking, account takeover, or spam/bombing."
+        "USAGE AND PRIVACY NOTES\n\n"
+        "Phone and location\n"
+        "• Number Info provides phone-number format and numbering-region metadata. It does not identify a subscriber or reveal live location.\n"
+        "• Location Visualizer gives approximate network geography for a public IP, static phone-region metadata with an illustrative country-center map, or a local IMEI structure/check-digit report. It does not access carrier location systems, query an IMEI/device database, or track a handset.\n"
+        "• Public IPs submitted to IP Info or Location Visualizer are sent to FreeIPAPI for coarse network data. Results may point to an ISP or regional area, not a person or device.\n\n"
+        "Email and paste checks\n"
+        "• Email Audit checks public mail DNS and a public Gravatar profile using an email hash. It may return a public display name, profile URL, and photo links; it omits Gravatar location and linked email addresses. It does not search breach data.\n"
+        "• Paste Audit checks one supported paste URL at a time. It is not a broad search of paste sites; the report uses redacted indicators rather than returning paste contents.\n\n"
+        "Sharing your location\n"
+        "• Shareloc accepts only your own one-time location in a private chat. Live location is rejected. Coordinates are used to create an OpenStreetMap pin link and are not stored or forwarded.\n\n"
+        "Safety limits\n"
+        "• The bot does not provide phone-number discovery, covert live location or device tracking, account takeover, or spam/bombing. Use checks only on information and assets you own or are authorized to assess."
     )
     await update.effective_message.reply_text(text)
     if await is_admin_user(update.effective_user.id):
