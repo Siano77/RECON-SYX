@@ -1,5 +1,6 @@
 """Telegram interface for public-source research and authorized asset checks."""
 import asyncio
+import json
 import logging
 import os
 import re
@@ -188,15 +189,104 @@ async def sync_admin_command_menus(application: Application):
         await set_private_command_menu(application, user_id, True)
 
 
-async def is_subscribed(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
-    channel_id = await get_force_join_channel()
-    if not channel_id:
-        return True
+def _telegram_chat_id(value: str):
+    return int(value) if re.fullmatch(r"-\d{5,20}", value) else value
+
+
+def _valid_telegram_invite(url: str) -> bool:
     try:
-        member = await context.bot.get_chat_member(channel_id, user_id)
-        return member.status in {"member", "administrator", "creator"}
-    except TelegramError:
+        parsed = urlparse(url)
+    except ValueError:
         return False
+    return (
+        parsed.scheme == "https"
+        and parsed.netloc.lower() in {"t.me", "www.t.me", "telegram.me"}
+        and bool(parsed.path.strip("/"))
+    )
+
+
+def parse_force_join_chats(text: str) -> list[dict[str, str]]:
+    """Parse one required chat per line: @name or numeric-id|optional invite URL."""
+    chats = []
+    seen = set()
+    for raw_line in text.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        parts = [part.strip() for part in line.split("|", 1)]
+        chat_id = parts[0]
+        valid_name = bool(re.fullmatch(r"@[A-Za-z0-9_]{5,32}", chat_id))
+        valid_numeric = bool(re.fullmatch(r"-\d{5,20}", chat_id))
+        if not (valid_name or valid_numeric) or chat_id in seen:
+            raise ValueError("Use unique public @usernames or negative numeric Telegram chat IDs.")
+        invite = parts[1] if len(parts) == 2 else ""
+        if invite and not _valid_telegram_invite(invite):
+            raise ValueError("Invite links must be HTTPS Telegram links.")
+        chats.append({"chat_id": chat_id, "invite_url": invite})
+        seen.add(chat_id)
+    if len(chats) > 20:
+        raise ValueError("A maximum of 20 required chats is supported.")
+    return chats
+
+
+async def get_force_join_chats() -> list[dict[str, str]]:
+    """Resolve the panel list, legacy panel setting, then Railway environment settings."""
+    configured_list = await database.get_setting("force_join_chats")
+    if configured_list is not None:
+        try:
+            value = json.loads(configured_list)
+            if not isinstance(value, list):
+                raise ValueError("Stored force-join settings are not a list")
+            lines = []
+            for item in value:
+                if not isinstance(item, dict) or not isinstance(item.get("chat_id"), str):
+                    raise ValueError("Stored force-join entry is malformed")
+                invite = item.get("invite_url", "")
+                if not isinstance(invite, str):
+                    raise ValueError("Stored force-join invite is malformed")
+                lines.append(item["chat_id"] + (f"|{invite}" if invite else ""))
+            return parse_force_join_chats("\n".join(lines))
+        except (json.JSONDecodeError, TypeError, KeyError, ValueError):
+            logger.exception("Invalid persisted force-join chat list")
+            return [{"chat_id": "__invalid_force_join_configuration__", "invite_url": ""}]
+
+    legacy_channel = await database.get_setting("force_join_channel")
+    if legacy_channel is not None:
+        if not legacy_channel:
+            return []
+        return [{
+            "chat_id": legacy_channel,
+            "invite_url": (await database.get_setting("force_join_invite")) or "",
+        }]
+
+    env_channels = getattr(config, "FORCED_CHANNEL_IDS", [])
+    if env_channels:
+        try:
+            return parse_force_join_chats("\n".join(env_channels))
+        except ValueError:
+            logger.exception("Invalid FORCED_CHANNEL_IDS configuration")
+            return [{"chat_id": "__invalid_force_join_configuration__", "invite_url": ""}]
+    legacy_env = config.FORCED_CHANNEL_ID or ""
+    return [{"chat_id": legacy_env, "invite_url": ""}] if legacy_env else []
+
+
+async def unjoined_force_join_chats(user_id: int, context: ContextTypes.DEFAULT_TYPE):
+    unjoined = []
+    for item in await get_force_join_chats():
+        try:
+            member = await context.bot.get_chat_member(_telegram_chat_id(item["chat_id"]), user_id)
+            joined = member.status in {"member", "administrator", "creator"}
+            if member.status == "restricted" and getattr(member, "is_member", False):
+                joined = True
+        except TelegramError:
+            joined = False
+        if not joined:
+            unjoined.append(item)
+    return unjoined
+
+
+async def is_subscribed(user_id: int, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    return not await unjoined_force_join_chats(user_id, context)
 
 
 async def enforce_join(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
@@ -204,23 +294,27 @@ async def enforce_join(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bo
     message = update.effective_message
     if user is None or message is None:
         return False
-    if await is_subscribed(user.id, context):
+    unjoined = await unjoined_force_join_chats(user.id, context)
+    if not unjoined:
         return True
 
-    channel = await get_force_join_channel()
-    keyboard = None
-    if channel.startswith("@"):
-        keyboard = InlineKeyboardMarkup([[
-            InlineKeyboardButton("Join channel", url=f"https://t.me/{channel[1:]}")
-        ]])
-    else:
-        invite_link = await get_force_join_invite()
-        if invite_link:
-            keyboard = InlineKeyboardMarkup([[
-                InlineKeyboardButton("Join channel", url=invite_link)
-            ]])
+    buttons = []
+    missing_invite = False
+    for index, item in enumerate(unjoined, start=1):
+        chat_id = item["chat_id"]
+        invite = item.get("invite_url", "")
+        url = invite or (f"https://t.me/{chat_id[1:]}" if chat_id.startswith("@") else "")
+        if url:
+            label = f"Join {chat_id}" if chat_id.startswith("@") else f"Join required chat {index}"
+            buttons.append([InlineKeyboardButton(label, url=url)])
+        else:
+            missing_invite = True
+    keyboard = InlineKeyboardMarkup(buttons) if buttons else None
+    text = "Please join every required channel/group, then retry your command."
+    if missing_invite:
+        text += " A private chat has no invite link configured; contact the bot operator."
     await message.reply_text(
-        "Please join the required channel before using the bot.",
+        text,
         reply_markup=keyboard,
     )
     return False
@@ -235,12 +329,29 @@ async def is_admin_user(user_id: int | None) -> bool:
 
 
 async def get_force_join_channel() -> str:
-    configured = await database.get_setting("force_join_channel")
-    return configured if configured is not None else (config.FORCED_CHANNEL_ID or "")
+    """Compatibility helper for existing status text; returns first active chat."""
+    chats = await get_force_join_chats()
+    return chats[0]["chat_id"] if chats else ""
 
 
 async def get_force_join_invite() -> str:
-    return (await database.get_setting("force_join_invite")) or ""
+    """Compatibility helper for legacy single-chat settings."""
+    chats = await get_force_join_chats()
+    return chats[0].get("invite_url", "") if chats else ""
+
+
+def force_join_status_text(chats: list[dict[str, str]]) -> str:
+    if not chats:
+        return "off"
+    rows = []
+    for item in chats:
+        chat_id = item["chat_id"]
+        if chat_id.startswith("@"):
+            link_state = "public join link"
+        else:
+            link_state = "private invite set" if item.get("invite_url") else "private invite missing"
+        rows.append(f"• {chat_id} ({link_state})")
+    return "\n".join(rows)
 
 
 async def track_and_gate(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -654,13 +765,12 @@ async def forcejoin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if update.effective_chat.type != "private":
         await update.effective_message.reply_text("For security, use /forcejoin in a private chat with the bot.")
         return
-    channel = await get_force_join_channel()
-    invite = await get_force_join_invite()
+    chats = await get_force_join_chats()
     await update.effective_message.reply_text(
-        f"FORCE-JOIN SETTINGS\nRequired channel: {channel or 'off'}\nInvite URL: {invite or 'not set'}",
+        "FORCE-JOIN SETTINGS — USERS MUST JOIN ALL LISTED CHATS\n"
+        f"Required chats:\n{force_join_status_text(chats)}",
         reply_markup=InlineKeyboardMarkup([
-            [InlineKeyboardButton("Set / change channel", callback_data="admin:setjoin")],
-            [InlineKeyboardButton("Set invite URL", callback_data="admin:setinvite")],
+            [InlineKeyboardButton("Set required chats", callback_data="admin:setjoins")],
             [InlineKeyboardButton("Disable force-join", callback_data="admin:disablejoin")],
             [InlineKeyboardButton("Admin panel", callback_data="admin:home")],
         ]),
@@ -685,7 +795,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif action == "stats":
         stats = await database.get_user_stats()
         now = await current_admin_ids()
-        channel = await get_force_join_channel()
+        chats = await get_force_join_chats()
         scans = await database.get_scan_stats()
         text = (
             "BOT STATISTICS\n\n"
@@ -696,7 +806,7 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"Administrators: {len(now)}\n"
             f"Recorded scans (all time): {scans['total_scans']}\n"
             f"Recorded scans (last 24 hours): {scans['scans_24h']}\n"
-            f"Force-join: {channel if channel else 'off'}"
+            f"Force-join required chats:\n{force_join_status_text(chats)}"
         )
         await query.edit_message_text(text, reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Back", callback_data="admin:home")]]))
     elif action == "users":
@@ -708,31 +818,32 @@ async def admin_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 [InlineKeyboardButton("Back", callback_data="admin:home")],
             ]),
         )
-    elif action in {"ban", "unban", "addadmin", "removeadmin", "setjoin", "setinvite", "broadcast"}:
+    elif action in {"ban", "unban", "addadmin", "removeadmin", "setjoins", "setjoin", "setinvite", "broadcast"}:
         prompts = {
             "ban": "Send the numeric Telegram user ID to ban. Optional: add a reason after the ID.",
             "unban": "Send the numeric Telegram user ID to unban.",
             "addadmin": "Send the numeric Telegram user ID to add as an administrator.",
             "removeadmin": "Send the numeric Telegram user ID to remove from the dynamic admin list.",
-            "setjoin": "Send a public channel username (for example @mychannel) or numeric channel ID (usually -100…). The bot must be an administrator there.",
-            "setinvite": "Send the channel invite URL to show on the join prompt, or send `none` to remove the invite button.",
+            "setjoins": "Send one required chat per line. Use @publicusername or a negative numeric chat ID. For a private chat, add its invite URL after a vertical bar, e.g. -1001234567890|https://t.me/+InviteCode. Users must join ALL listed chats. Send `none` to clear the list. Maximum 20 chats. The bot must be an administrator in each chat.",
+            "setjoin": "Send the required chat list, one chat per line. Use @publicusername or numeric-chat-ID|https://t.me/+InviteCode for private chats. Users must join ALL listed chats. Send `none` to clear the list.",
+            "setinvite": "Send the required chat list, one chat per line. Use @publicusername or numeric-chat-ID|https://t.me/+InviteCode for private chats. Users must join ALL listed chats. Send `none` to clear the list.",
             "broadcast": "Send the broadcast text. It will be shown as a preview and will not be sent until you press Confirm.",
         }
         context.user_data["admin_action"] = action
         await query.edit_message_text(prompts[action] + "\n\nUse /cancel to exit.")
     elif action == "force":
-        channel = await get_force_join_channel()
-        invite = await get_force_join_invite()
+        chats = await get_force_join_chats()
         await query.edit_message_text(
-            f"FORCE-JOIN SETTINGS\nRequired channel: {channel or 'off'}\nInvite URL: {invite or 'not set'}",
+            "FORCE-JOIN SETTINGS — USERS MUST JOIN ALL LISTED CHATS\n"
+            f"Required chats:\n{force_join_status_text(chats)}",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("Set / change channel", callback_data="admin:setjoin")],
-                [InlineKeyboardButton("Set invite URL", callback_data="admin:setinvite")],
+                [InlineKeyboardButton("Set required chats", callback_data="admin:setjoins")],
                 [InlineKeyboardButton("Disable force-join", callback_data="admin:disablejoin")],
                 [InlineKeyboardButton("Back", callback_data="admin:home")],
             ]),
         )
     elif action == "disablejoin":
+        await database.set_setting("force_join_chats", "[]")
         await database.set_setting("force_join_channel", "")
         await database.set_setting("force_join_invite", "")
         await query.edit_message_text("Force-join is now disabled by the admin-panel override.", reply_markup=InlineKeyboardMarkup([[InlineKeyboardButton("Back", callback_data="admin:home")]]))
@@ -838,30 +949,30 @@ async def handle_admin_text(update: Update, context: ContextTypes.DEFAULT_TYPE, 
                     await update.effective_message.reply_text(f"Dynamic administrator {user_id} removed.")
                 else:
                     await update.effective_message.reply_text(f"{user_id} was not in the dynamic admin list.")
-        elif action == "setjoin":
-            channel = text.strip()
-            valid = bool(re.fullmatch(r"@[A-Za-z0-9_]{5,32}", channel))
-            if channel.startswith("-100"):
-                valid = channel[1:].isdigit()
-            if not valid:
-                await update.effective_message.reply_text("Send a channel username such as @mychannel or a numeric Telegram channel ID.")
-                context.user_data["admin_action"] = action
-                return True
-            await database.set_setting("force_join_channel", channel)
-            await update.effective_message.reply_text("Force-join channel saved. Ensure the bot is an administrator in that channel.")
-        elif action == "setinvite":
-            invite = "" if text.casefold() == "none" else text.strip()
-            parsed_invite = urlparse(invite) if invite else None
-            if invite and (
-                parsed_invite.scheme != "https"
-                or parsed_invite.netloc.lower() not in {"t.me", "www.t.me", "telegram.me"}
-                or not parsed_invite.path.strip("/")
-            ):
-                await update.effective_message.reply_text("Use an HTTPS Telegram invite link or send `none`.")
-                context.user_data["admin_action"] = action
-                return True
-            await database.set_setting("force_join_invite", invite)
-            await update.effective_message.reply_text("Force-join invite link updated.")
+        elif action in {"setjoins", "setjoin", "setinvite"}:
+            if text.strip().casefold() == "none":
+                chats = []
+            else:
+                try:
+                    chats = parse_force_join_chats(text)
+                    if not chats:
+                        raise ValueError("Send at least one chat, or send `none` to disable force-join.")
+                except ValueError as exc:
+                    await update.effective_message.reply_text(
+                        f"{exc}\nSend one @username or numeric-chat-ID|invite-URL per line, or `none`."
+                    )
+                    context.user_data["admin_action"] = "setjoins"
+                    return True
+            await database.set_setting("force_join_chats", json.dumps(chats))
+            await database.set_setting("force_join_channel", "")
+            await database.set_setting("force_join_invite", "")
+            if chats:
+                await update.effective_message.reply_text(
+                    f"Saved {len(chats)} required chat(s). Users must join all of them. "
+                    "Ensure the bot is an administrator in every chat."
+                )
+            else:
+                await update.effective_message.reply_text("Force-join is disabled by the admin-panel override.")
     except (ValueError, IndexError):
         await update.effective_message.reply_text("Please send a valid numeric Telegram user ID. The action was not applied.")
         context.user_data["admin_action"] = action
