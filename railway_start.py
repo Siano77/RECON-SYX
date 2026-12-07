@@ -47,6 +47,7 @@ async def run():
         except TelegramError:
             # Bot command hints are optional; a temporary API failure must not stop the bot.
             pass
+        await handlers.sync_admin_command_menus(application)
         await application.start()
         await application.updater.start_polling()
         health_runner = await start_health_server()

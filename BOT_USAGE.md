@@ -2,11 +2,31 @@
 
 ## Setup in Railway
 
-Set `BOT_TOKEN` in the service Variables. For GitHub Repo Audit, also set `GITHUB_TOKEN` to a dedicated fine-grained GitHub token with read-only access to only repositories you own or are authorized to audit. The bot never asks for or accepts that token in Telegram chat. For the admin-only port scan, set `ADMIN_IDS` to the operator's numeric Telegram user ID (comma-separated if there are multiple admins). Railway supplies `PORT` automatically.
+Set `BOT_TOKEN` in the service Variables. For the support button, set `SUPPORT_URL` to a public HTTPS Telegram profile or channel link, such as `https://t.me/your_username`. For GitHub Repo Audit, also set `GITHUB_TOKEN` to a dedicated fine-grained GitHub token with read-only access to only repositories you own or are authorized to audit. The bot never asks for or accepts that token in Telegram chat. Set `ADMIN_IDS` to the numeric Telegram user ID(s) of the initial trusted administrator(s), comma-separated with no `@` sign (for example, `123456789` or `123456789,987654321`). This Railway allowlist seeds bot administrators and cannot be removed from the panel. Railway supplies `PORT` automatically.
+
+## Admin panel
+
+An administrator opens `/admin` in a private chat. The panel shows registered-user totals, unbanned and banned counts, users seen in the last 24 hours, administrators, recorded scan counts, and force-join status. `/adminusers` lists up to 15 recent users with their Telegram IDs and ban status. The bot records only the tool name and timestamp for scan statistics; it does not save scan targets.
+
+The panel can ban and unban a numeric Telegram user ID, add or remove dynamic administrators, and manage the force-join channel and invite link. `/broadcast` starts the same broadcast-draft flow directly, and `/forcejoin` opens force-join settings. Railway `ADMIN_IDS` administrators are protected from removal, and the panel prevents removing the last administrator when no protected Railway admin exists. The bot blocks banned users before normal commands, menu messages, locations, and admin callbacks are handled. Admin controls and user lists are private-chat only.
+
+Telegram's default command menu contains public commands only. Admin shortcuts and `/port` are assigned to each current administrator's private chat; the five experimental commands are included there only while `ENABLE_EXPERIMENTAL_OSINT_TESTS=1`. Startup refreshes scopes from `ADMIN_IDS` and the database, and adding or removing a dynamic administrator updates that user's scope. These menu hints do not replace the existing authorization checks: manually typing a restricted command does not grant access.
+
+Broadcasting is available from the panel. The bot first displays the exact message with Confirm and Cancel buttons; it does not send anything until an administrator presses Confirm. It sends to registered, unbanned users only. Delivery can fail for users who blocked the bot or whose accounts are unavailable.
+
+The admin-panel force-join setting overrides `FORCED_CHANNEL_ID` after an administrator saves or disables it. If no panel override has been saved, the Railway value remains in use. The bot must be an administrator in the selected channel for membership checks. For reliable persistence of dynamic admins, bans, settings, and user statistics across redeployments, attach a Railway Volume (for example, mounted at `/data`) and set `DATABASE_PATH=/data/recon_syx.db`; without persistent storage, these database settings may be lost on redeploy.
+
+## Forced channel membership
+
+`FORCED_CHANNEL_ID` controls the join gate. Leave it empty to disable the gate. Otherwise set it to the public channel username, such as `@yourchannel`, or to the channel's numeric Telegram ID, commonly beginning with `-100`. The bot calls Telegram's `getChatMember` for a user's Telegram ID and allows the `member`, `administrator`, and `creator` statuses. A Telegram API error is treated as not subscribed, so the bot denies the protected action rather than bypassing the gate. Add the bot to the channel as an administrator so membership checks work reliably.
+
+When the setting is an `@username`, the denial message includes a Join channel button. For a numeric/private channel ID, add an invite link through `/admin` → Force-join settings (or `/forcejoin`) to show a Join button. `/cancel` remains available to clear an active prompt.
 
 ## Menu and commands
 
 Use `/start` or `/menu` for the two-page keyboard, or `/help` for examples. The tools are also available as slash commands:
+
+The **Support** button appears on both menu pages. `/support` displays a link button if `SUPPORT_URL` contains a valid Telegram profile or channel URL; if it is unset or invalid, the bot shows a setup notice instead.
 
 - `/domain example.com` — public DNS, TLS certificate, and standard HTTP security/technology-header metadata.
 - `/phone +14155552671` — numbering-plan validation, formatting, region, number type, carrier label, and time zones. It cannot identify a subscriber or provide live location.
@@ -24,7 +44,20 @@ Use `/start` or `/menu` for the two-page keyboard, or `/help` for examples. The 
 - `/location 8.8.8.8` — sends a public IP to FreeIPAPI over HTTPS for approximate network coordinates; OpenStreetMap receives tile requests around the returned map area, not the submitted IP. An international-format phone number (for example, `+14155552671`) is parsed locally for numbering-region/carrier metadata and, for supported countries, an illustrative country-center map; only the generic map-tile requests go to OpenStreetMap. A 14/15-digit input is decoded locally as IMEI structure (TAC, serial portion, and checksum status); it is not looked up in a device database. No phone/IMEI location service is queried, and none of these results is live device tracking.
 - `/urlinfo https://example.com/` — one bounded HTTPS request for status, selected response headers, and page title. It does not follow redirects or crawl pages.
 - `/shareloc` — in a private chat with the bot, choose Telegram's attachment/location option and send your own one-time location (not live location). The bot replies with an OpenStreetMap pin link and does not persist or forward the coordinates. The location message and reply still exist in that Telegram chat.
+- `/support` — open the configured owner or support-channel link. Set `SUPPORT_URL` in Railway Variables to a public `https://t.me/...` or `https://telegram.me/...` link.
 - `/cancel` — exits the current prompt.
+
+## Private experimental self-tests
+
+The five upstream scanners are separate slash commands for private testing only; they are not added to the public keyboard. Use a separate, private Railway bot deployment for testing. The commands are disabled unless `ENABLE_EXPERIMENTAL_OSINT_TESTS=1`, the sender is an administrator (initially set by `ADMIN_IDS`, or later added in `/admin`), the chat is private, and the submitted identifier exactly matches an operator-set allowlist entry. Set `OSINT_TEST_USERNAMES` for Sherlock and Maigret and `OSINT_TEST_EMAILS` for Holehe, GHunt, and h8mail. Comma-separate entries if needed. These settings do not prove account ownership, so only add identifiers you control.
+
+For a complete Railway walkthrough—including pinned installation, GHunt/h8mail credential files, per-command usage, and troubleshooting—see [FIVE_TOOLS_RAILWAY_SETUP.md](FIVE_TOOLS_RAILWAY_SETUP.md).
+
+Install the pinned scanners into isolated virtual environments by setting Railway's install command (`RAILPACK_INSTALL_CMD`) to `bash install_experimental_tools.sh`. The script first installs the existing `requirements.txt`, then installs each scanner separately; the shared bot pins remain unchanged. The default build command remains unchanged unless this opt-in is selected. These commands do **not** return the full native reports, even when run by an admin: raw output is filtered and discarded, and each wrapper sends only a limited summary. `/sherlock username` and `/maigret username` report positive HTTPS profile URLs; Maigret checks up to its top 500 sites with recursion disabled and low concurrency. `/holehe email@example.com` reports positive service names only, not recovery contacts. `/ghunt email@example.com` requires the operator's own `creds.m` file via `GHUNT_CREDS_FILE` and reports only profile/service-presence indicators. `/h8mail email@example.com` requires a provider configuration file via `H8MAIL_CONFIG_PATH` and reports provider/count indicators only; passwords and raw breach output are discarded.
+
+For GHunt and h8mail, place the credential/configuration files on a private Railway Volume, restrict access to the operator, and set the corresponding file-path variable. Never send cookies, API keys, credentials, arbitrary target lists, or breach corpora through Telegram. GHunt's credential file is not encrypted by its upstream format, so treat it as an account secret. The allowlist applies to targets, not credentials. Unset `ENABLE_EXPERIMENTAL_OSINT_TESTS` or set it to `0` before public use; remove the custom tool install command as well if the optional environments are no longer needed. No tool was run against a target during development.
+
+Make each credential/configuration file owner-only (`chmod 600` or stricter); the runner rejects files with group/other permissions.
 
 ## Location and lost-device limits
 

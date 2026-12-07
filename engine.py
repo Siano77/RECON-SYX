@@ -130,3 +130,9 @@ async def run_paste_scraper(target: str) -> str:
     m = _import("paste_scraper")
     scraper = m.PasteScraper(target)
     return await scraper.run()
+
+
+async def run_experimental_osint(tool: str, target: str) -> str:
+    """Run one disabled-by-default, allowlisted experimental self-test."""
+    m = _import("experimental_osint")
+    return await m.run_experimental_osint(tool, target)
