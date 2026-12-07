@@ -1,4 +1,5 @@
 import sqlite3
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -9,6 +10,7 @@ import bot
 import config
 import database
 from telegram import BotCommandScopeChat
+from telegram.error import TelegramError
 from telegram.ext import ApplicationHandlerStop
 
 
@@ -49,6 +51,59 @@ class AdminDatabaseTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await database.get_dynamic_admin_ids(), set())
         await database.set_setting("force_join_channel", "@example")
         self.assertEqual(await database.get_setting("force_join_channel"), "@example")
+
+    def test_force_join_list_parser_accepts_public_and_private_chats(self):
+        chats = bot.parse_force_join_chats(
+            "@publicgroup\n-1001234567890|https://t.me/+InviteCode"
+        )
+        self.assertEqual(chats, [
+            {"chat_id": "@publicgroup", "invite_url": ""},
+            {"chat_id": "-1001234567890", "invite_url": "https://t.me/+InviteCode"},
+        ])
+        with self.assertRaises(ValueError):
+            bot.parse_force_join_chats("@publicgroup\n@publicgroup")
+        with self.assertRaises(ValueError):
+            bot.parse_force_join_chats("-1001234567890|https://example.com/invite")
+
+    async def test_force_join_requires_membership_in_every_chat(self):
+        chats = [
+            {"chat_id": "@publicgroup", "invite_url": ""},
+            {"chat_id": "-1001234567890", "invite_url": "https://t.me/+InviteCode"},
+        ]
+        await database.set_setting("force_join_chats", json.dumps(chats))
+        get_member = AsyncMock(side_effect=[
+            SimpleNamespace(status="member"),
+            SimpleNamespace(status="left"),
+        ])
+        context = SimpleNamespace(bot=SimpleNamespace(get_chat_member=get_member))
+        self.assertFalse(await bot.is_subscribed(123, context))
+        self.assertEqual(get_member.await_count, 2)
+        self.assertEqual(get_member.await_args_list[1].args[0], -1001234567890)
+
+        get_member.side_effect = [
+            SimpleNamespace(status="member"),
+            SimpleNamespace(status="administrator"),
+        ]
+        self.assertTrue(await bot.is_subscribed(123, context))
+
+    async def test_legacy_force_join_setting_still_works_as_one_chat(self):
+        await database.set_setting("force_join_channel", "@legacygroup")
+        self.assertEqual(await bot.get_force_join_chats(), [
+            {"chat_id": "@legacygroup", "invite_url": ""}
+        ])
+
+    async def test_railway_multi_chat_list_is_used_without_panel_override(self):
+        with patch.object(config, "FORCED_CHANNEL_IDS", ["@publicgroup", "-1001234567890"]):
+            self.assertEqual(await bot.get_force_join_chats(), [
+                {"chat_id": "@publicgroup", "invite_url": ""},
+                {"chat_id": "-1001234567890", "invite_url": ""},
+            ])
+
+    async def test_malformed_persisted_force_join_list_fails_closed(self):
+        await database.set_setting("force_join_chats", "not-json")
+        get_member = AsyncMock(side_effect=TelegramError("invalid chat id"))
+        context = SimpleNamespace(bot=SimpleNamespace(get_chat_member=get_member))
+        self.assertFalse(await bot.is_subscribed(123, context))
 
     async def test_old_database_migrates_without_losing_existing_user_or_image(self):
         with sqlite3.connect(self.db_path) as db:
