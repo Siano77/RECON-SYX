@@ -1,5 +1,6 @@
 """Telegram interface for public-source research and authorized asset checks."""
 import asyncio
+import html
 import json
 import logging
 import os
@@ -605,6 +606,88 @@ async def handle_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await execute_scan(update, context, state, text)
 
 
+_PREVIEW_OMIT_KEYS = {"checked_at", "scope_note", "privacy_note", "note", "method"}
+
+
+def _preview_scalar(value):
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    if isinstance(value, (int, float)):
+        return str(value)
+    if isinstance(value, str):
+        cleaned = " ".join("".join(ch for ch in value if ch.isprintable()).split())
+        if len(cleaned) > 180:
+            return None
+        return cleaned or None
+    return None
+
+
+def _flatten_preview(value, prefix, lines, max_data_lines=9):
+    if isinstance(value, dict):
+        for key, child in value.items():
+            if str(key).casefold() in _PREVIEW_OMIT_KEYS:
+                continue
+            child_path = f"{prefix}.{key}" if prefix else str(key)
+            if not _flatten_preview(child, child_path, lines, max_data_lines):
+                return False
+        return True
+
+    if isinstance(value, list):
+        if not value:
+            return True
+        if len(value) > 4:
+            return False
+        if all(not isinstance(item, (dict, list)) for item in value):
+            items = [_preview_scalar(item) for item in value]
+            if any(item is None for item in items):
+                return False
+            rendered = ", ".join(items)
+            if len(rendered) > 180:
+                return False
+            lines.append(f"{prefix}: {rendered}")
+            return len(lines) <= max_data_lines
+        for index, item in enumerate(value, start=1):
+            if not _flatten_preview(item, f"{prefix}[{index}]", lines, max_data_lines):
+                return False
+        return True
+
+    rendered = _preview_scalar(value)
+    if rendered is None:
+        return True
+    line = f"{prefix}: {rendered}"
+    if len(line) > 300:
+        return False
+    lines.append(line)
+    return len(lines) <= max_data_lines
+
+
+def build_short_report_preview(state: str, report_path: str) -> str | None:
+    """Return a compact code-block preview only when it fits within ten lines."""
+    if not report_path or not report_path.lower().endswith(".json"):
+        return None
+    try:
+        if os.path.getsize(report_path) > 512 * 1024:
+            return None
+        with open(report_path, "r", encoding="utf-8") as report_file:
+            report = json.load(report_file)
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(report, dict):
+        return None
+
+    lines = [f"/{state} short result"]
+    if not _flatten_preview(report, "", lines):
+        return None
+    if len(lines) < 2 or len(lines) > 10:
+        return None
+    preview = "\n".join(lines)
+    if len(html.escape(preview)) > 3500:
+        return None
+    return preview
+
+
 async def execute_scan(update: Update, context: ContextTypes.DEFAULT_TYPE, state: str, text: str):
     if len(text) > 500:
         await update.effective_message.reply_text("Input is too long. Please send a shorter target.")
@@ -678,6 +761,12 @@ async def execute_scan(update: Update, context: ContextTypes.DEFAULT_TYPE, state
                         photo=map_image,
                         caption="Approximate map only; not a person's or device's location. © OpenStreetMap contributors.",
                     )
+            preview = build_short_report_preview(state, file_path)
+            if preview:
+                await update.effective_message.reply_text(
+                    f"<pre><code>{html.escape(preview)}</code></pre>",
+                    parse_mode="HTML",
+                )
             with open(file_path, "rb") as report:
                 await update.effective_message.reply_document(
                     document=report,
